@@ -441,7 +441,7 @@ impl App {
             }
             "wq" => {
                 self.save(None);
-                if self.message.as_ref().map_or(true, |m| !m.starts_with("Error")) {
+                if self.message.as_ref().is_none_or(|m| !m.starts_with("Error")) {
                     self.should_quit = true;
                 }
             }

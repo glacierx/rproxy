@@ -76,7 +76,7 @@ impl<'a> DNSResolve<'a> for TCPProxy<'a> {
     fn dns(&self) -> &Vec<String>{
         &self.dns
     }
-    fn reset_dns(&mut self,d: &Vec<String>) -> usize {
+    fn reset_dns(&mut self,d: &[String]) -> usize {
         self.dns = d.to_vec();
         self.dns.len()
     }
@@ -85,9 +85,10 @@ impl<'a> DNSResolve<'a> for TCPProxy<'a> {
 impl<'a> TCPProxy<'a> {
 
     async fn run(& mut self) -> Result<(), std::io::Error> {
-        self.resolve().await.unwrap();
+        // resolve() is infallible by contract (it keeps the last good answer); never unwrap it.
+        let _ = self.resolve().await;
         let mut time_out1 = time::interval(tokio::time::Duration::from_secs(30));
-        let mut host = self.dns[0].clone();
+        let mut host = self.target();
         let max_conn = self.settings.max_connections;
         let sem = Arc::new(Semaphore::new(max_conn));
         match TcpListener::bind(self.addr).await {
@@ -117,12 +118,14 @@ impl<'a> TCPProxy<'a> {
                                 },
                                 Err(e1) => {
                                     error!("Failed to accept new connection from {}, err={:?}", self.addr, e1);
+                                    // e.g. EMFILE: back off briefly instead of spinning on the error.
+                                    time::sleep(Duration::from_millis(100)).await;
                                 }
                             }
                         },
                         _ = time_out1.tick() => {
-                            self.resolve().await.unwrap();
-                            host = self.dns[0].clone();
+                            let _ = self.resolve().await;
+                            host = self.target();
                         },
                         _ = self.cancel.cancelled() => {
                             info!("TCP proxy {} shutting down (existing connections will drain)", self.addr);
@@ -132,7 +135,10 @@ impl<'a> TCPProxy<'a> {
                 }
             },
             Err(e) => {
+                // Surface the failure to the caller (the supervisor retries); a listener that
+                // could not bind must never end as a silent success.
                 error!("Failed to bind interface {}, err={:?}", self.addr, e);
+                return Err(e);
             }
         }
 
@@ -146,8 +152,8 @@ pub async fn tcp_proxy(local: &String,
     info!("Start service in TCP mode {}->{} (max_connections={}, keepalive_idle={}s, keepalive_interval={}s)",
         local, remote, settings.max_connections, settings.keepalive_idle, settings.keepalive_interval);
     let mut server = TCPProxy {
-        addr: &local,
-        remote: &remote,
+        addr: local,
+        remote,
         dns: vec![],
         settings,
         cancel,

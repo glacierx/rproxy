@@ -9,24 +9,16 @@ use async_trait::async_trait;
 pub trait DNSResolve <'a> {
     fn remote(&self) -> &String;
     fn dns(& self) -> &Vec<String>;
-    fn reset_dns(&mut self, d: &Vec<String> ) -> usize;
+    fn reset_dns(&mut self, d: &[String]) -> usize;
     
-    fn domain(&self) -> String {
-        let mut s = self.remote().split(":");
-        s.next().unwrap().to_string()
-    }
-    
-    fn port(&self) -> Option<u16> {
-        let s: Vec<&str> = self.remote().split(":").collect();
-        if s.len() > 1{
-            let p = s.last().unwrap();
-            Some(p.parse::<u16>().unwrap())
-        }else {
-            None
-        }
-    }
-    fn on_dns_changed(&self, new_addr: &String) {
+    fn on_dns_changed(&self, new_addr: &str) {
 
+    }
+
+    /// The address to dial: the first resolved address, or the configured remote
+    /// (`host:port`) when nothing has been resolved yet. Never panics on an empty list.
+    fn target(&self) -> String {
+        self.dns().first().cloned().unwrap_or_else(|| self.remote().clone())
     }
 
     async fn resolve(& mut self) -> Result<usize, Error> { 
@@ -46,12 +38,24 @@ pub trait DNSResolve <'a> {
                     }
                     dns.push(d);
                 }
-                res = self.reset_dns(&dns);
+                if dns.is_empty() {
+                    warn!("Resolve {} returned no address; keeping {:?}", remote, self.dns());
+                    res = self.dns().len();
+                } else {
+                    res = self.reset_dns(&dns);
+                }
             },
             Err(e) => {
-                warn!("{:?}", e);
-                let d = vec![self.domain()];
-                res = self.reset_dns(&d);
+                // Keep the last good resolution through a transient lookup failure. Before the
+                // first success fall back to the configured `host:port` (dialable as is), not to
+                // the bare host name, which carries no port and can never be dialled.
+                warn!("Resolve {} failed: {:?}", remote, e);
+                if self.dns().is_empty() {
+                    let d = vec![remote.clone()];
+                    res = self.reset_dns(&d);
+                } else {
+                    res = self.dns().len();
+                }
             }
         }
         Ok(res)
